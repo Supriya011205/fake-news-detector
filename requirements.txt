@@ -1,0 +1,6 @@
+streamlit
+feedparser
+ddgs
+requests
+python-dotenv
+google-genai
