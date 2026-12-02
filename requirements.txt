@@ -1,6 +1,9 @@
 streamlit
-feedparser
-ddgs
-requests
-python-dotenv
 google-genai
+ddgs
+feedparser
+python-dotenv
+requests
+pandas
+scikit-learn
+matplotlib
