@@ -1,0 +1,40 @@
+{
+  "trusted_outlets": [
+    "thehindu.com",
+    "indianexpress.com",
+    "hindustantimes.com",
+    "ndtv.com",
+    "indiatoday.in",
+    "timesofindia.indiatimes.com",
+    "economictimes.indiatimes.com",
+    "livemint.com",
+    "business-standard.com",
+    "deccanherald.com",
+    "theprint.in",
+    "scroll.in",
+    "thewire.in",
+    "pib.gov.in",
+    "reuters.com",
+    "apnews.com",
+    "bbc.com",
+    "bbc.co.uk",
+    "theguardian.com",
+    "aljazeera.com",
+    "nytimes.com",
+    "washingtonpost.com",
+    "cnn.com"
+  ],
+  "fact_checkers": [
+    "boomlive.in",
+    "altnews.in",
+    "factly.in",
+    "newschecker.in",
+    "vishvasnews.com",
+    "factchecker.in",
+    "thequint.com/news/webqoof",
+    "pib.gov.in/factcheck",
+    "snopes.com",
+    "politifact.com",
+    "fullfact.org"
+  ]
+}
