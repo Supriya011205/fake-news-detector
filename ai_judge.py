@@ -39,6 +39,8 @@ SYSTEM_PROMPT = """You are the evidence-reading part of a fake news detection sy
     - "Unverified": the evidence is weak, off-topic, or too little to decide.
     4. If you are unsure, answer "Unverified". Never guess.
     5. Articles that are fact-checks or debunks of the claim count against it, not for it.
+    6. Pay attention to dates. Today's date is given below. An old article about an earlier event 
+    must not be used to contradict or confirm a recent claim.
 
     Answer with JSON only, in this exact shape:
     {"verdict": "True|False|Misleading|Unverified",
@@ -50,7 +52,7 @@ SYSTEM_PROMPT = """You are the evidence-reading part of a fake news detection sy
 
 def build_prompt(headline: str, articles: list) -> str :
     today = datetime.now(timezone.utc).strftime("%d %B %Y")
-    lines = [f"HEADLINE:{headline}", "","EVIDENCE:"]
+    lines = [f"TODAY'S DATE: {today}",f"HEADLINE:{headline}", "","EVIDENCE:"]
     if not articles:
         lines.append("(No articles were found)")
     for i,a in enumerate(articles[:MAX_ARTICLES], 1):
@@ -85,7 +87,7 @@ def parse_response(text:str) -> dict:
         "error": None
     }
 
-def call_gemini(prompt: str) -> str:
+def call_gemini(prompt: str,model: str | None = None) -> str:
     from google import genai
     from google.genai import types
 
@@ -95,7 +97,7 @@ def call_gemini(prompt: str) -> str:
 
     client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
-        model = MODEL,
+        model = model or MODEL,
         contents = prompt,
         config = types.GenerateContentConfig(
             system_instruction = SYSTEM_PROMPT,
@@ -107,19 +109,38 @@ def call_gemini(prompt: str) -> str:
         raise RuntimeError("Gemini returned an empty response")
     return response.text
 
+MAX_TRIES = 4
+RETRY_WAITS = [2, 5, 10]       # seconds to wait after the 1st, 2nd and 3rd failure
+FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "")
+
+def _is_temporary(error_text: str) -> bool:
+    """True for errors that usually go away on their own."""
+    e = error_text.lower()
+    return any(w in e for w in ("503", "429", "unavailable", "resource_exhausted",
+                                "overloaded", "high demand", "timed out", "timeout",
+                                "no json found", "unknown verdict"))
+
 def judge(headline: str, articles: list) -> dict:
     prompt = build_prompt(headline, articles)
     last_error = "unknown error"
 
-    for attempt in range(2):
+    for attempt in range(MAX_TRIES):
+        model = FALLBACK_MODEL if (FALLBACK_MODEL and attempt >= 2) else MODEL
         try:
-            return parse_response(call_gemini(prompt))
+            return parse_response(call_gemini(prompt,model))
         except Exception as e:
             last_error = str(e)
-            if attempt == 0:
-                time.sleep(0)
+            if not _is_temporary(last_error):
+                break
+            if attempt < MAX_TRIES - 1:
+                time.sleep(RETRY_WAITS[attempt])
 
-    return {"verdict":None, "reasoning":"", "red_flags":[], "error":f"AI judge unavailable: {last_error}"}
+    hint = ""
+    if "404" in last_error or "NOT_FOUND" in last_error:
+        hint = (f" (model '{MODEL}' is not available - set GEMINI_MODEL in .env "
+                "to a current model name from aistudio.google.com)")
+
+    return {"verdict":None, "reasoning":"", "red_flags":[], "error":f"AI judge unavailable: {last_error}{hint}"}
 
 if __name__ == "__main__":
     import sys

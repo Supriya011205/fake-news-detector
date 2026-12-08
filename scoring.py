@@ -14,7 +14,10 @@ Steps
 
 import json
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+
 
 WEIGHTS = {
     "trusted":0.35,
@@ -24,7 +27,7 @@ WEIGHTS = {
 }
 
 TRUSTED_FULL = 3    # 3 or more trusted outlets  -> trusted score 100
-COUNT_FILL = 8   # 8 or more independent outlets -> count score 100
+COUNT_FULL = 8   # 8 or more independent outlets -> count score 100
 RELEVANCE_MIN = 0.5  # an article must contain 50% of the headline's key words
 MIN_SUPPORTING = 2    # fewer supporting articles than this -> "Unverified"
 TRUE_MIN = 70    # score >= 70          -> True
@@ -56,6 +59,37 @@ STOPWORDS = {
 }
 
 _SOURCES_FILE = Path(__file__).parent / "trusted_sources.json"
+
+RECENT_DAYS = 30        # articles older than this are treated as stale evidence
+
+def parse_date(text):
+    """Read a date from DuckDuckGo (ISO) or Google RSS (RFC 822). None if unreadable."""
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(str(text))
+        except (TypeError, ValueError):
+            return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def filter_recent(articles: list, days: int = RECENT_DAYS, now=None) -> tuple:
+    """
+    Split articles into (recent, old). Articles whose date cannot be read are
+    kept as recent, so a missing date never removes evidence.
+    """
+    now = now or datetime.now(timezone.utc)
+    recent, old = [], []
+    for a in articles:
+        d = parse_date(a.get("date"))
+        if d is not None and (now - d).days > days:
+            old.append(a)
+        else:
+            recent.append(a)
+    return recent, old
 
 def load_sources(path=_SOURCES_FILE) -> dict:
     with open(path, encoding="utf-8") as f:
@@ -127,7 +161,7 @@ def trusted_score(supporting: list, sources: dict) -> tuple:
 
 def count_score(supporting: list) -> tuple:
     n = count_independent(supporting)
-    return min(n / COUNT_FILL, 1) * 100, n
+    return min(n / COUNT_FULL, 1) * 100, n
 
 # converting verdict points to number. None means not available
 def verdict_to_points(verdict):
