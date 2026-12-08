@@ -50,104 +50,97 @@ SYSTEM_PROMPT = """You are the evidence-reading part of a fake news detection sy
     "sensational wording", "no trusted outlet reports this", "numbers differ between sources").
     Use an empty list if there are none."""
 
-def build_prompt(headline: str, articles: list) -> str :
-    today = datetime.now(timezone.utc).strftime("%d %B %Y")
-    lines = [f"TODAY'S DATE: {today}",f"HEADLINE:{headline}", "","EVIDENCE:"]
-    if not articles:
-        lines.append("(No articles were found)")
-    for i,a in enumerate(articles[:MAX_ARTICLES], 1):
-        lines.append(
-            f"[{i}] {a.get('source', 'Unknown')} | {a.get('date', '')}\n"
-            f"  Title: {a.get('title', '')}\n"
-            f"  Snippet: {(a.get('snippet') or '')[:300]}"
-        )
-    return "\n".join(lines)
+import json
+import os
+import time
 
-def parse_response(text:str) -> dict:
-    text = (text or "").strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.MULTILINE).strip()
-    match = re.search(r"\{.*\}", text, re.DOTALL)
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 
-    if not match:
-        raise ValueError("No JSON found in the AI answer")
-    data = json.loads(match.group(0))
+load_dotenv()
 
-    verdict = str(data.get("verdict", "")).strip().capitalize()
-    if verdict not in VALID_VERDICTS:
-        raise ValueError(f"Unknown verdict: {verdict!r}")
+# If you get a model error, check ai.google.dev for the current free model name
+MODEL = "gemini-2.5-flash"
 
-    flags = data.get("red_flags") or []
-    if not isinstance(flags,list):
-        flags = [str(flags)]
+_VERDICTS = {"TRUE": "True", "FALSE": "False",
+             "MISLEADING": "Misleading", "UNVERIFIED": "Unverified"}
 
-    return {
-        "verdict": verdict,
-        "reasoning": str(data.get("reasoning", "")).strip(),
-        "red_flags": [str(f).strip() for f in flags if str(f).strip()][:6],
-        "error": None
-    }
+_SHAPE = """Return ONLY JSON in this shape:
+{"verdict": "TRUE" | "FALSE" | "MISLEADING" | "UNVERIFIED",
+ "reasoning": "2-4 simple sentences",
+ "red_flags": ["short items, may be empty"]}"""
 
-def call_gemini(prompt: str,model: str | None = None) -> str:
-    from google import genai
-    from google.genai import types
+_client = None
 
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key: 
-        raise RuntimeError("GEMINI API KEY is missing in env file")
 
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model = model or MODEL,
-        contents = prompt,
-        config = types.GenerateContentConfig(
-            system_instruction = SYSTEM_PROMPT,
-            temperature = 0,
-            response_mime_type = "application/json",
-        ),
-    )
-    if response.text is None:
-        raise RuntimeError("Gemini returned an empty response")
-    return response.text
+def _get_client():
+    global _client
+    if _client is None:
+        _client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+    return _client
 
-MAX_TRIES = 4
-RETRY_WAITS = [2, 5, 10]       # seconds to wait after the 1st, 2nd and 3rd failure
-FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "")
 
-def _is_temporary(error_text: str) -> bool:
-    """True for errors that usually go away on their own."""
-    e = error_text.lower()
-    return any(w in e for w in ("503", "429", "unavailable", "resource_exhausted",
-                                "overloaded", "high demand", "timed out", "timeout",
-                                "no json found", "unknown verdict"))
-
-def judge(headline: str, articles: list) -> dict:
-    prompt = build_prompt(headline, articles)
-    last_error = "unknown error"
-
-    for attempt in range(MAX_TRIES):
-        model = FALLBACK_MODEL if (FALLBACK_MODEL and attempt >= 2) else MODEL
+def _ask(prompt: str) -> dict:
+    """Call Gemini (with retries) and return a clean dict."""
+    last_error = ""
+    for attempt in range(3):
         try:
-            return parse_response(call_gemini(prompt,model))
+            resp = _get_client().models.generate_content(
+                model=MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json", temperature=0.2),
+            )
+            data = json.loads(resp.text)
+            return {
+                "verdict": _VERDICTS.get(str(data.get("verdict", "")).strip().upper(), "Unverified"),
+                "reasoning": data.get("reasoning", ""),
+                "red_flags": data.get("red_flags", []) or [],
+            }
         except Exception as e:
             last_error = str(e)
-            if not _is_temporary(last_error):
-                break
-            if attempt < MAX_TRIES - 1:
-                time.sleep(RETRY_WAITS[attempt])
+            time.sleep(15 * (attempt + 1))  # wait longer each time (rate limits)
+    return {"verdict": "Unverified",
+            "reasoning": f"AI judgement failed: {last_error}",
+            "red_flags": []}
 
-    hint = ""
-    if "404" in last_error or "NOT_FOUND" in last_error:
-        hint = (f" (model '{MODEL}' is not available - set GEMINI_MODEL in .env "
-                "to a current model name from aistudio.google.com)")
 
-    return {"verdict":None, "reasoning":"", "red_flags":[], "error":f"AI judge unavailable: {last_error}{hint}"}
+def judge_headline(headline: str, articles: list) -> dict:
+    """Judge the headline using the news articles as evidence (search + AI)."""
+    if not articles:
+        return {"verdict": "Unverified",
+                "reasoning": "No recent news coverage was found for this headline.",
+                "red_flags": []}
+
+    evidence = "\n".join(
+        f"- [{a.get('source', '')}] {a.get('title', '')} ({a.get('date', '')}) {a.get('snippet', '')}"
+        for a in articles[:15]
+    )
+    prompt = (
+        "You are a fact-checking assistant.\n"
+        f'Headline to check: "{headline}"\n\n'
+        "Judge the headline ONLY using the live news evidence below.\n"
+        "- Many credible outlets confirm it -> TRUE\n"
+        "- Articles say it is false, fake or a hoax -> FALSE\n"
+        "- Partly true, exaggerated or missing context -> MISLEADING\n"
+        "- Little or no coverage -> UNVERIFIED\n\n"
+        f"EVIDENCE:\n{evidence}\n\n{_SHAPE}"
+    )
+    return _ask(prompt)
+
+
+def judge_without_search(headline: str) -> dict:
+    """AI only, no news search. Used as version V1 (like plain ChatGPT)."""
+    prompt = (
+        "You are a fact-checking assistant. Use only your own knowledge.\n"
+        f'Is this news headline true? "{headline}"\n'
+        "If you are not sure, answer UNVERIFIED.\n\n" + _SHAPE
+    )
+    return _ask(prompt)
+
 
 if __name__ == "__main__":
-    import sys
     from search import search_news
-
-    headline = " ".join(sys.argv[1:]) or "RBI cuts repo rate by 25 basis points"
-    found = search_news(headline)
-
-    print(f"Articles found: {len(found)}")
-    print(json.dumps(judge(headline, found), indent=2, ensure_ascii=False))
+    h = "India wins cricket match"
+    print(judge_headline(h, search_news(h)))

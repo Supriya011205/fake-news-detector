@@ -1,14 +1,16 @@
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import feedparser
 from ddgs import DDGS
 
 
-def search_news(headline: str, max_results: int = 8) -> list[dict]:
-    """Search live news and return a list of articles.
+def _domain(url: str) -> str:
+    host = urlparse(url or "").netloc.lower()
+    return host[4:] if host.startswith("www.") else host
 
-    Each article is a dict with: title, source, date, snippet, url.
-    """
+
+def search_news(headline: str, max_results: int = 8) -> list[dict]:
+    """Search live news. Each article has: title, source, domain, date, snippet, url."""
     articles = []
 
     # 1) DuckDuckGo News
@@ -17,6 +19,7 @@ def search_news(headline: str, max_results: int = 8) -> list[dict]:
             articles.append({
                 "title": r.get("title", ""),
                 "source": r.get("source", "Unknown"),
+                "domain": _domain(r.get("url", "")),
                 "date": r.get("date", ""),
                 "snippet": r.get("body", ""),
                 "url": r.get("url", ""),
@@ -26,15 +29,15 @@ def search_news(headline: str, max_results: int = 8) -> list[dict]:
 
     # 2) Google News RSS (India edition)
     try:
-        url = (
-            "https://news.google.com/rss/search?q="
-            f"{quote(headline)}&hl=en-IN&gl=IN&ceid=IN:en"
-        )
+        url = ("https://news.google.com/rss/search?q="
+               f"{quote(headline)}&hl=en-IN&gl=IN&ceid=IN:en")
         feed = feedparser.parse(url)
         for e in feed.entries[:max_results]:
+            src = e.get("source", {})
             articles.append({
                 "title": e.get("title", ""),
-                "source": e.get("source", {}).get("title", "Google News"),
+                "source": src.get("title", "Google News"),
+                "domain": _domain(src.get("href", "")),
                 "date": e.get("published", ""),
                 "snippet": "",
                 "url": e.get("link", ""),
@@ -53,8 +56,7 @@ def search_news(headline: str, max_results: int = 8) -> list[dict]:
 
 
 if __name__ == "__main__":
-    # Quick test: run  python search.py
     results = search_news("India wins cricket match")
     print(f"Found {len(results)} articles")
     for a in results[:5]:
-        print("-", a["source"], "|", a["title"])
+        print("-", a["domain"], "|", a["source"], "|", a["title"])

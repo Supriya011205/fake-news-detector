@@ -20,47 +20,47 @@ from pathlib import Path
 
 
 WEIGHTS = {
-    "trusted":0.35,
+    "trusted": 0.35,
     "count": 0.25,
     "ai": 0.25,
-    "factcheck": 0.15
+    "factcheck": 0.15,
 }
 
-TRUSTED_FULL = 3    # 3 or more trusted outlets  -> trusted score 100
-COUNT_FULL = 8   # 8 or more independent outlets -> count score 100
-RELEVANCE_MIN = 0.5  # an article must contain 50% of the headline's key words
-MIN_SUPPORTING = 2    # fewer supporting articles than this -> "Unverified"
-TRUE_MIN = 70    # score >= 70          -> True
-MISLEADING_MIN = 40     # score 40 to 69       -> Misleading, below 40 -> False
-FACTCHECK_FALSE_CAP = 20       # reliable fact-check says False -> score cannot exceed 20
-DEBUNK_CAP = 35     # debunk articles outnumber supporting ones -> cap at 35
+TRUSTED_FULL = 3         # 3 or more trusted outlets -> trusted score 100
+COUNT_FULL = 8           # 8 or more independent outlets -> count score 100
+RELEVANCE_MIN = 0.5      # an article must contain 50% of the headline's key words
+MIN_SUPPORTING = 2       # fewer supporting articles than this -> "Unverified"
+TRUE_MIN = 70            # score >= 70 -> True
+MISLEADING_MIN = 40      # score 40 to 69 -> Misleading, below 40 -> False
+FACTCHECK_FALSE_CAP = 20 # reliable fact-check says False -> score cannot exceed 20
+DEBUNK_CAP = 35          # debunk articles outnumber supporting ones -> cap at 35
 
 # Verdict (from AI or fact-check) converted to a 0-100 number
 VERDICT_POINTS = {
     "True": 100,
     "Misleading": 40,
     "Unverified": 50,
-    "False": 0
+    "False": 0,
 }
 
 # Words that show an article is about debunking, not reporting, the claim
 DEBUNK_PATTERN = re.compile(
-    r"\b(fact[- ]?check\w|fake|false|hoax|debunk\w*|misleading|baseless|"
+    r"\b(fact[- ]?check\w*|fake|false|hoax|debunk\w*|misleading|baseless|"
     r"not true|no truth|misinformation|rumou?rs?|viral(?:claim|video|post|message))\b",
     re.IGNORECASE,
 )
-
 
 STOPWORDS = {
     "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for", "with",
     "by", "from", "is", "are", "was", "were", "be", "been", "has", "have", "had",
     "will", "says", "said", "that", "this", "it", "its", "as", "after", "over",
-    "new", "not", "but", "his", "her", "their", "into", "than", "up", "out"
+    "new", "not", "but", "his", "her", "their", "into", "than", "up", "out",
 }
 
 _SOURCES_FILE = Path(__file__).parent / "trusted_sources.json"
 
-RECENT_DAYS = 30        # articles older than this are treated as stale evidence
+RECENT_DAYS = 30  # articles older than this are treated as stale evidence
+
 
 def parse_date(text):
     """Read a date from DuckDuckGo (ISO) or Google RSS (RFC 822). None if unreadable."""
@@ -77,10 +77,7 @@ def parse_date(text):
 
 
 def filter_recent(articles: list, days: int = RECENT_DAYS, now=None) -> tuple:
-    """
-    Split articles into (recent, old). Articles whose date cannot be read are
-    kept as recent, so a missing date never removes evidence.
-    """
+    """Split articles into (recent, old). Unreadable dates are kept as recent."""
     now = now or datetime.now(timezone.utc)
     recent, old = [], []
     for a in articles:
@@ -91,39 +88,44 @@ def filter_recent(articles: list, days: int = RECENT_DAYS, now=None) -> tuple:
             recent.append(a)
     return recent, old
 
+
 def load_sources(path=_SOURCES_FILE) -> dict:
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
-# Step 1: classify articles
+
+# ---------- Step 1: classify articles ----------
 
 def _words(text: str) -> set:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower())
             if w not in STOPWORDS and len(w) > 1}
 
-# Outlet identify: the domain if we have it, else the outlet name.
+
 def _outlet_key(article: dict) -> str:
-    return (article.get("domain") or article.get("sources") or "").lower()
+    """Outlet identity: the domain if we have it, else the outlet name."""
+    return (article.get("domain") or article.get("source") or "").lower()
+
 
 def _domain_matches(domain: str, listed: list) -> bool:
     domain = domain.lower()
     return any(domain == d or domain.endswith("." + d) for d in listed)
+
 
 def _is_fact_checker(article: dict, fact_checkers: list) -> bool:
     url = (article.get("url") or "").lower()
     domain = (article.get("domain") or "").lower()
     return any(fc in url or domain == fc for fc in fact_checkers)
 
-# split articles into supporting/ debunking/ irrelevant
+
 def classify_articles(headline: str, articles: list, sources: dict) -> dict:
+    """Split articles into supporting / debunking / irrelevant."""
     head_words = _words(headline)
     head_debunk = {m.lower() for m in DEBUNK_PATTERN.findall(headline)}
-    result = {"supporting":[], "debunking":[], "irrelevant":[]}
+    result = {"supporting": [], "debunking": [], "irrelevant": []}
 
     for a in articles:
         text = f"{a.get('title', '')} {a.get('snippet', '')}"
 
-        # relevant articles
         overlap = len(head_words & _words(text)) / max(len(head_words), 1)
         if overlap < RELEVANCE_MIN:
             result["irrelevant"].append(a)
@@ -138,11 +140,11 @@ def classify_articles(headline: str, articles: list, sources: dict) -> dict:
             result["supporting"].append(a)
     return result
 
-# Step 2: the four sub-scores (each 0-100)
 
-# Independent outlets: one per outlet, and copies of the same wire story
-# (identical title, e.g. PTI/ANI copy) are counted only once.
+# ---------- Step 2: the four sub-scores (each 0-100) ----------
+
 def count_independent(articles: list) -> int:
+    """One per outlet; copies of the same wire story (same title) count once."""
     outlets, titles = set(), set()
     for a in articles:
         key = _outlet_key(a)
@@ -151,36 +153,38 @@ def count_independent(articles: list) -> int:
             continue
         outlets.add(key)
         titles.add(title)
-
     return len(outlets)
+
 
 def trusted_score(supporting: list, sources: dict) -> tuple:
     trusted = {_outlet_key(a) for a in supporting
-               if _domain_matches(a.get("domain", ""),sources["trusted_outlets"])}
+               if _domain_matches(a.get("domain", ""), sources["trusted_outlets"])}
     return min(len(trusted) / TRUSTED_FULL, 1) * 100, len(trusted)
+
 
 def count_score(supporting: list) -> tuple:
     n = count_independent(supporting)
     return min(n / COUNT_FULL, 1) * 100, n
 
-# converting verdict points to number. None means not available
+
 def verdict_to_points(verdict):
     return VERDICT_POINTS.get(verdict) if verdict else None
 
-# Step 3 + 4: combine , override, verdict
 
-def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None, weights=None, sources=None) -> dict:
-    
-    # headline          the text the user typed
-    # articles          list from search.search_news()
-    # ai_verdict        "True" / "Misleading" / "False" / "Unverified" or None
-    # factcheck_rating  "True" / "Misleading" / "False" or None (no fact-check found)
-    # weights           optional dict to try other weights during evaluation
+# ---------- Step 3 + 4: combine, override, verdict ----------
 
-    # A component that is not available (None) is left out and the remaining
-    # weights are re-scaled to add up to 100%. So a headline with no fact-check
-    # is not punished, and V1/V2/V3 in the evaluation can reuse this function.
-    
+def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None,
+                  weights=None, sources=None) -> dict:
+    """
+    headline          the text the user typed
+    articles          list from search.search_news()
+    ai_verdict        "True" / "Misleading" / "False" / "Unverified" or None
+    factcheck_rating  "True" / "Misleading" / "False" or None (no fact-check found)
+    weights           optional dict to try other weights during evaluation
+
+    A component that is not available (None) is left out and the remaining
+    weights are re-scaled, so a headline with no fact-check is not punished.
+    """
     sources = sources or load_sources()
     w = weights or WEIGHTS
     groups = classify_articles(headline, articles, sources)
@@ -192,21 +196,23 @@ def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None, we
         "trusted": t_score,
         "count": c_score,
         "ai": verdict_to_points(ai_verdict),
-        "factcheck": verdict_to_points(factcheck_rating)
+        "factcheck": verdict_to_points(factcheck_rating),
     }
 
     available = {k: v for k, v in parts.items() if v is not None}
-    total_w = sum(w[k] for k in available)
+    total_w = sum(w[k] for k in available) or 1
     score = sum(w[k] * v for k, v in available.items()) / total_w
 
     notes = []
 
     if factcheck_rating == "False":
         score = min(score, FACTCHECK_FALSE_CAP)
-        notes.append(f"{len(deb)} articles appear to debunk this claim"
+        notes.append("A fact-checker has rated this claim False.")
+    if deb:
+        if len(deb) > len(sup):
+            score = min(score, DEBUNK_CAP)
+        notes.append(f"{len(deb)} article(s) appear to question or debunk this claim, "
                      f"versus {len(sup)} supporting it.")
-    elif deb:
-        notes.append(f"{len(deb)} article(s) appear to question or debunk this claim.")
 
     if n_trusted == 0:
         notes.append("No trusted outlet in our list reported this.")
@@ -215,7 +221,6 @@ def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None, we
 
     score = round(score, 1)
 
-    # Verdict
     if len(sup) < MIN_SUPPORTING and factcheck_rating is None and not deb:
         verdict = "Unverified"
         notes.append("Too little evidence found to decide.")
@@ -229,13 +234,15 @@ def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None, we
     return {
         "score": score,
         "verdict": verdict,
-        "components": {k: (None if v is None else round(v,1)) for k, v in parts.items()},
-        "counts":{"supporting": len(sup), 
-                  "debunking": len(deb),
-                  "irrelevant": len(groups["irrelevant"]),
-                  "independent_outlets": n_outlets, 
-                  "trusted_outlets": n_trusted},
+        "components": {k: (None if v is None else round(v, 1)) for k, v in parts.items()},
+        "counts": {
+            "supporting": len(sup),
+            "debunking": len(deb),
+            "irrelevant": len(groups["irrelevant"]),
+            "independent_outlets": n_outlets,
+            "trusted_outlets": n_trusted,
+        },
         "supporting": sup,
         "debunking": deb,
-        "notes": notes
+        "notes": notes,
     }
