@@ -2,7 +2,7 @@ import html
 
 import streamlit as st
 
-from ai_judge import judge_headline
+from ai_judge import judge
 from database import get_history, init_db, save_check
 from factcheck import check_factcheck
 from scoring import _domain_matches, compute_score, filter_recent, load_sources
@@ -90,7 +90,7 @@ esc = html.escape
 def run_pipeline(headline: str) -> dict:
     found = search_news(headline)
     articles, old = filter_recent(found)
-    ai = judge_headline(headline, articles)
+    ai = judge(headline, articles)
     fact = check_factcheck(headline)
     result = compute_score(headline, articles,
                            ai_verdict=ai["verdict"],
