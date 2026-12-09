@@ -6,7 +6,7 @@
 # Returns a dict:
 #     {
 #         "rating":  "True" | "Misleading" | "False" | None,   (None = nothing found)
-#         "reviews": [ {publisher, title, url, rating, date}, ... ],
+#         "reviews": [ {publisher, rating_text, rating, url}, ... ],
 #         "error":   None, or a message if the call failed
 #     }
 
@@ -23,8 +23,12 @@ load_dotenv()
 API_URL = "https://factchecktools.googleapis.com/v1alpha1/claims:search"
 _MISLEADING_WORDS = (r"partly|half|mixed|misleading|missing context|exaggerat|"
                      r"out of context|outdated|unproven")
-_FALSE_WORDS = (r"false|fake|incorrect|hoax|fabricated|not true|no evidence|"
-                r"pants on fire|satire|scam|baseless|wrong|doctored|misattributed")
+# "untrue", "inaccurate" and "not accurate" must be here, because they contain
+# the words "true" and "accurate" and would otherwise be read as True.
+_FALSE_WORDS = (r"false|fake|incorrect|inaccurate|untrue|not accurate|not correct|"
+                r"hoax|fabricated|not true|no evidence|pants on fire|satire|scam|"
+                r"baseless|wrong|doctored|misattributed|debunked|"
+                r"does not|do not|doesn't|cannot|no scientific basis|no basis")
 _TRUE_WORDS = r"true|correct|accurate|genuine"
 
 
@@ -41,17 +45,16 @@ def normalize_rating(text: str):
 
 
 def fetch(headline: str) -> dict:
-    key = os.getenv("GOOGLE_FACTCHECK_KEY")
+    """Call the API. Raises an error if the key is missing or the call fails."""
+    # FACTCHECK_API_KEY is the name used in .env.example
+    key = os.getenv("FACTCHECK_API_KEY") or os.getenv("GOOGLE_FACTCHECK_KEY")
     if not key:
-        return {}
-    try:
-        r = requests.get(API_URL,
-                         params={"query": headline, "key": key, "pageSize": 5},
-                         timeout=10)
-        return r.json() if r.ok else {}
-    except Exception as e:
-        print("Fact check failed:", e)
-        return {}
+        raise RuntimeError("FACTCHECK_API_KEY is missing in the .env file")
+    r = requests.get(API_URL,
+                     params={"query": headline, "key": key, "pageSize": 5},
+                     timeout=10)
+    r.raise_for_status()
+    return r.json()
 
 
 def parse_claims(data: dict, headline: str) -> dict:
@@ -64,7 +67,7 @@ def parse_claims(data: dict, headline: str) -> dict:
             continue
         for rv in claim.get("claimReview", []):
             reviews.append({
-                "publisher": rv.get("publisher", {}).get("name", ""),
+                "publisher": (rv.get("publisher") or {}).get("name", ""),
                 "rating_text": rv.get("textualRating", ""),
                 "rating": normalize_rating(rv.get("textualRating", "")),
                 "url": rv.get("url", ""),
@@ -72,20 +75,31 @@ def parse_claims(data: dict, headline: str) -> dict:
     return {"reviews": reviews}
 
 
-def check_factcheck(headline: str) -> dict:
-    """Return {'rating': 'True'/'Misleading'/'False'/None, 'reviews': [...]}."""
-    parsed = parse_claims(fetch(headline), headline)
-    ratings = [r["rating"] for r in parsed["reviews"] if r["rating"]]
+def overall_rating(reviews: list):
+    """Combine several fact-checks into one rating (cautious: any False wins)."""
+    ratings = [r["rating"] for r in reviews if r["rating"]]
     if "False" in ratings:
-        overall = "False"
-    elif "Misleading" in ratings:
-        overall = "Misleading"
-    elif ratings and all(r == "True" for r in ratings):
-        overall = "True"
-    else:
-        overall = None
-    return {"rating": overall, "reviews": parsed["reviews"]}
+        return "False"
+    if "Misleading" in ratings:
+        return "Misleading"
+    if ratings and all(r == "True" for r in ratings):
+        return "True"
+    return None
+
+
+def check_factcheck(headline: str) -> dict:
+    """Return {'rating': ..., 'reviews': [...], 'error': None or text}. Never raises."""
+    try:
+        parsed = parse_claims(fetch(headline), headline)
+    except Exception as e:
+        return {"rating": None, "reviews": [], "error": f"Fact-check unavailable: {e}"}
+    return {"rating": overall_rating(parsed["reviews"]),
+            "reviews": parsed["reviews"], "error": None}
 
 
 if __name__ == "__main__":
-    print(check_factcheck("Drinking hot water cures cancer"))
+    import json
+    import sys
+
+    text = " ".join(sys.argv[1:]) or "Drinking hot water cures cancer"
+    print(json.dumps(check_factcheck(text), indent=2, ensure_ascii=False))
