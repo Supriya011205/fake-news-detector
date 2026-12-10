@@ -2,7 +2,7 @@ import html
 
 import streamlit as st
 
-from ai_judge import judge
+from ai_judge import judge_headline
 from database import get_history, init_db, save_check
 from factcheck import check_factcheck
 from scoring import _domain_matches, compute_score, filter_recent, load_sources
@@ -16,15 +16,29 @@ CSS = """<style>
 @import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
 :root{--ink:#E6F1FF;--muted:#8CA3BF;--line:rgba(34,211,238,.25);--card:rgba(10,20,36,.78);--lens:#22D3EE}
 html,body,.stApp{font-family:'IBM Plex Sans',system-ui,sans-serif;color:var(--ink)}
-.stApp{background:radial-gradient(900px 500px at 85% -5%,rgba(34,211,238,.20),transparent 70%),radial-gradient(700px 500px at 0% 100%,rgba(99,102,241,.18),transparent 70%),linear-gradient(rgba(34,211,238,.07) 1px,transparent 1px) 0 0/44px 44px,linear-gradient(90deg,rgba(34,211,238,.07) 1px,transparent 1px) 0 0/44px 44px,#050B14!important;background-attachment:fixed!important}
+.stApp{background:#050B14!important}
 [data-testid="stAppViewContainer"],[data-testid="stMain"],.main{background:transparent!important}
-.stApp::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;background:repeating-linear-gradient(180deg,rgba(255,255,255,.03) 0 1px,transparent 1px 3px)}
+.stApp::before{content:"";position:fixed;inset:-50px;pointer-events:none;z-index:0;background:linear-gradient(rgba(34,211,238,.09) 1px,transparent 1px) 0 0/44px 44px,linear-gradient(90deg,rgba(34,211,238,.09) 1px,transparent 1px) 0 0/44px 44px;-webkit-mask-image:radial-gradient(ellipse at 50% 30%,#000,transparent 78%);mask-image:radial-gradient(ellipse at 50% 30%,#000,transparent 78%);animation:grid 16s linear infinite}
+.stApp::after{content:"";position:fixed;width:60vmax;height:60vmax;left:-12vmax;top:-22vmax;border-radius:50%;z-index:0;pointer-events:none;background:radial-gradient(circle,rgba(34,211,238,.24),transparent 65%);filter:blur(30px);animation:drift1 22s ease-in-out infinite alternate}
+[data-testid="stAppViewContainer"]::before{content:"";position:fixed;width:55vmax;height:55vmax;right:-15vmax;bottom:-22vmax;border-radius:50%;z-index:0;pointer-events:none;background:radial-gradient(circle,rgba(99,102,241,.26),transparent 65%);filter:blur(30px);animation:drift2 26s ease-in-out infinite alternate}
+@keyframes grid{to{background-position:44px 44px,44px 44px}}
+@keyframes drift1{from{transform:translate(0,0) scale(1)}to{transform:translate(18vmax,14vmax) scale(1.15)}}
+@keyframes drift2{from{transform:translate(0,0) scale(1)}to{transform:translate(-20vmax,-12vmax) scale(1.2)}}
 [data-testid="stMain"],[data-testid="stHeader"]{position:relative;z-index:1}
 #MainMenu,footer,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none}
 header[data-testid="stHeader"]{background:transparent}
 .block-container{max-width:820px;padding-top:2.5rem;padding-bottom:4rem}
 .hero h1{font-family:'Chakra Petch',sans-serif;font-weight:700;font-size:3.1rem;letter-spacing:.01em;margin:0 0 .25rem;padding:0;color:var(--ink);text-shadow:0 0 28px rgba(34,211,238,.45)}
-.hero p{color:var(--muted);font-size:1.1rem;max-width:34rem;margin:0 0 1.5rem}
+.hero p{color:var(--muted);font-size:1.1rem;max-width:34rem;margin:0 0 1.25rem}
+.cap{color:var(--muted);font-size:.9rem;margin:0 0 .6rem}
+.marquee{overflow:hidden;margin:0 0 1.5rem;-webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent);mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
+.track{display:flex;width:max-content;animation:scroll 45s linear infinite}
+.marquee:hover .track{animation-play-state:paused}
+.brand{display:flex;align-items:center;gap:.6rem;padding-right:2.2rem;color:var(--ink);font-size:.92rem;white-space:nowrap}
+@keyframes scroll{to{transform:translateX(-50%)}}
+.logo{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--s);height:var(--s);border-radius:9px;background:#fff;overflow:hidden}
+.logo img{width:68%;height:68%;object-fit:contain;background:#fff}
+.logo i{font-style:normal;font-weight:700;color:#0A1424;font-size:calc(var(--s) * .5)}
 [data-testid="stForm"]{border:0;padding:0}
 [data-testid="stTextInput"] input{font-size:1.1rem;padding:.9rem 1rem;border-radius:10px;border:1.5px solid rgba(34,211,238,.35);background:rgba(5,11,20,.85);color:var(--ink)}
 [data-testid="stTextInput"] input::placeholder{color:var(--muted)}
@@ -50,31 +64,45 @@ header[data-testid="stHeader"]{background:transparent}
 .stat{flex:1 1 25%;min-width:130px;padding:.9rem .75rem 0 0}
 .stat b{display:block;font:700 1.6rem 'Chakra Petch',sans-serif;color:var(--ink)}
 .stat span{color:var(--muted);font-size:.85rem}
+.chips{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+.chip{display:inline-flex;align-items:center;gap:.45rem;padding:.25rem .7rem .25rem .3rem;border-radius:999px;border:1px solid var(--line);background:rgba(5,11,20,.6);font-size:.85rem}
+.chip.ok{border-color:rgba(52,211,153,.55)}
+.chip b{color:#34D399}
 .notes{margin:1rem 0 0;padding-left:1.1rem}
 .notes li{margin:.2rem 0}
-.group{font-weight:600;margin:1rem 0 .25rem}
-.src{display:block;padding:.7rem 0;border-bottom:1px solid var(--line);text-decoration:none}
+.group{font-weight:600;margin:1.1rem 0 .25rem}
+.src{display:flex;align-items:center;gap:.9rem;padding:.7rem 0;border-bottom:1px solid var(--line);text-decoration:none}
+.src-body{display:block;min-width:0}
 .src-title{display:block;color:var(--ink);font-weight:500;line-height:1.35}
 .src:hover .src-title{text-decoration:underline;color:var(--lens)}
-.src-meta{color:var(--muted);font-size:.85rem}
+.src-meta{display:block;color:var(--muted);font-size:.85rem;margin-top:.1rem}
 .tag{margin-left:.4rem;padding:.05rem .5rem;border-radius:999px;background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.4);color:#34D399;font-size:.75rem;font-weight:600}
 .bar-row{margin:.9rem 0}
 .bar-label{display:flex;justify-content:space-between;font-size:.92rem;margin-bottom:.3rem}
 .bar-track{height:10px;border-radius:99px;background:rgba(148,163,184,.2);overflow:hidden}
 .bar-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#22D3EE,#6366F1)}
 .muted{color:var(--muted)}
-@media (prefers-reduced-motion:reduce){.arc{animation:none}}
+@media (prefers-reduced-motion:reduce){.stApp::before,.stApp::after,[data-testid="stAppViewContainer"]::before,.track,.arc{animation:none}}
 </style>"""
 st.markdown(CSS, unsafe_allow_html=True)
 
 VERDICTS = {
-    "True": ("Likely true", "#16794C", "Credible outlets are reporting this."),
-    "Misleading": ("Misleading", "#B45309", "Partly true, or missing context."),
-    "False": ("Likely false", "#B42318", "The evidence does not support this."),
-    "Unverified": ("Unverified", "#5B6B7F", "Not enough evidence to decide."),
+    "True": ("Likely true", "#34D399", "Credible outlets are reporting this."),
+    "Misleading": ("Misleading", "#FBBF24", "Partly true, or missing context."),
+    "False": ("Likely false", "#F87171", "The evidence does not support this."),
+    "Unverified": ("Unverified", "#94A3B8", "Not enough evidence to decide."),
 }
 LABELS = {"trusted": "Trusted outlets", "count": "Number of outlets",
           "ai": "AI judgement", "factcheck": "Fact-check"}
+
+NAMES = {
+    "thehindu.com": "The Hindu", "indianexpress.com": "The Indian Express",
+    "ndtv.com": "NDTV", "hindustantimes.com": "Hindustan Times",
+    "timesofindia.indiatimes.com": "Times of India", "ptinews.com": "PTI",
+    "pib.gov.in": "PIB", "loksatta.com": "Loksatta", "bbc.com": "BBC",
+    "reuters.com": "Reuters", "apnews.com": "Associated Press",
+    "aljazeera.com": "Al Jazeera", "theguardian.com": "The Guardian",
+}
 
 # Replace these with fresh headlines before your demo
 SAMPLES = [
@@ -90,7 +118,7 @@ esc = html.escape
 def run_pipeline(headline: str) -> dict:
     found = search_news(headline)
     articles, old = filter_recent(found)
-    ai = judge(headline, articles)
+    ai = judge_headline(headline, articles)
     fact = check_factcheck(headline)
     result = compute_score(headline, articles,
                            ai_verdict=ai["verdict"],
@@ -98,12 +126,30 @@ def run_pipeline(headline: str) -> dict:
     return {"ai": ai, "fact": fact, "result": result, "old_count": len(old)}
 
 
+def logo(domain: str, name: str, size: int = 36) -> str:
+    """Outlet logo (the website's icon). Falls back to the first letter."""
+    if domain:
+        return (f'<span class="logo" style="--s:{size}px"><img loading="lazy" alt="" '
+                f'src="https://www.google.com/s2/favicons?domain={esc(domain)}&sz=64"></span>')
+    letter = esc((name or "?")[:1].upper())
+    return f'<span class="logo" style="--s:{size}px"><i>{letter}</i></span>'
+
+
+def brand_marquee() -> str:
+    items = "".join(
+        f'<span class="brand">{logo(d, NAMES.get(d, d), 32)}{esc(NAMES.get(d, d))}</span>'
+        for d in SOURCES["trusted_outlets"]
+    )
+    return ('<p class="cap">Cross-checked against trusted outlets</p>'
+            f'<div class="marquee"><div class="track">{items}{items}</div></div>')
+
+
 def ring(score: float, color: str) -> str:
     c = 339.3
     off = c * (1 - max(0, min(score, 100)) / 100)
     return (
         f'<svg class="ring" viewBox="0 0 140 140" role="img" aria-label="Credibility score {score:.0f} out of 100">'
-        f'<circle cx="70" cy="70" r="54" fill="none" stroke="#E3E8EF" stroke-width="12"/>'
+        f'<circle cx="70" cy="70" r="54" fill="none" stroke="#1B2A44" stroke-width="12"/>'
         f'<circle class="arc" cx="70" cy="70" r="54" fill="none" stroke="{color}" stroke-width="12" '
         f'stroke-linecap="round" stroke-dasharray="{c}" stroke-dashoffset="{off:.1f}" '
         f'transform="rotate(-90 70 70)" style="--from:{c};--to:{off:.1f}"/>'
@@ -112,15 +158,34 @@ def ring(score: float, color: str) -> str:
     )
 
 
+def is_trusted(article: dict) -> bool:
+    return _domain_matches(article.get("domain", ""), SOURCES["trusted_outlets"])
+
+
+def outlet_chips(articles: list) -> str:
+    seen, chips = set(), []
+    for a in articles:
+        key = (a.get("domain") or a.get("source", "")).lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ok = is_trusted(a)
+        cls = "chip ok" if ok else "chip"
+        mark = "<b>✓</b>" if ok else ""
+        chips.append(f'<span class="{cls}">{logo(a.get("domain", ""), a.get("source", ""), 24)}'
+                     f'{esc(a.get("source", ""))}{mark}</span>')
+    return "".join(chips[:12])
+
+
 def source_rows(articles: list) -> str:
     rows = []
     for a in articles:
-        trusted = _domain_matches(a.get("domain", ""), SOURCES["trusted_outlets"])
-        tag = '<span class="tag">trusted</span>' if trusted else ""
+        tag = '<span class="tag">trusted</span>' if is_trusted(a) else ""
         rows.append(
             f'<a class="src" href="{esc(a.get("url", ""))}" target="_blank" rel="noopener">'
-            f'<span class="src-title">{esc(a.get("title", ""))}</span>'
-            f'<span class="src-meta">{esc(a.get("source", ""))}{tag}</span></a>'
+            f'{logo(a.get("domain", ""), a.get("source", ""), 40)}'
+            f'<span class="src-body"><span class="src-title">{esc(a.get("title", ""))}</span>'
+            f'<span class="src-meta">{esc(a.get("source", ""))}{tag}</span></span></a>'
         )
     return "".join(rows)
 
@@ -148,6 +213,9 @@ def render_result(headline: str, out: dict):
              (c["trusted_outlets"], "trusted outlets"),
              (c["debunking"], "questioning the claim")]
     stat_html = "".join(f'<div class="stat"><b>{n}</b><span>{lab}</span></div>' for n, lab in stats)
+
+    chips = outlet_chips(res["supporting"] + res["debunking"])
+    chips_block = f'<p class="group">Reported by</p><div class="chips">{chips}</div>' if chips else ""
     notes = "".join(f"<li>{esc(n)}</li>" for n in res["notes"])
     notes_block = f'<ul class="notes">{notes}</ul>' if notes else ""
 
@@ -155,7 +223,7 @@ def render_result(headline: str, out: dict):
         f'<section class="result"><div class="result-top">{ring(res["score"], color)}'
         f'<div class="result-text"><p class="checked">{esc(headline)}</p>'
         f'<h2 style="color:{color}">{name}</h2><p class="line">{line}</p></div></div>'
-        f'<div class="stats">{stat_html}</div>{notes_block}</section>',
+        f'<div class="stats">{stat_html}</div>{chips_block}{notes_block}</section>',
         unsafe_allow_html=True,
     )
 
@@ -190,7 +258,8 @@ def render_result(headline: str, out: dict):
 # ---------------- Page ----------------
 st.markdown(
     '<div class="hero"><h1>TruthLens</h1>'
-    '<p>Paste a news headline. We check it against live news and show you the evidence.</p></div>',
+    '<p>Paste a news headline. We check it against live news and show you the evidence.</p></div>'
+    + brand_marquee(),
     unsafe_allow_html=True,
 )
 
