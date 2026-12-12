@@ -46,7 +46,7 @@ VERDICT_POINTS = {
 # Words that show an article is about debunking, not reporting, the claim
 DEBUNK_PATTERN = re.compile(
     r"\b(fact[- ]?check\w*|fake|false|hoax|debunk\w*|misleading|baseless|"
-    r"not true|no truth|misinformation|rumou?rs?|viral(?:claim|video|post|message))\b",
+    r"not true|no truth|misinformation|rumou?rs?|viral (?:claim|video|post|message))\b",
     re.IGNORECASE,
 )
 
@@ -124,6 +124,21 @@ def classify_articles(headline: str, articles: list, sources: dict) -> dict:
     result = {"supporting": [], "debunking": [], "irrelevant": []}
 
     for a in articles:
+        # 1. If Gemini labelled this article (a["stance"]), trust the label.
+        #    It understands paraphrases ("hikes" = "raises") and changed details.
+        stance = a.get("stance")
+        if stance == "supports":
+            result["supporting"].append(a)
+            continue
+        if stance == "contradicts":
+            result["debunking"].append(a)
+            continue
+        if stance == "unrelated":
+            result["irrelevant"].append(a)
+            continue
+
+        # 2. No label (AI unavailable, or article not sent to the AI):
+        #    fall back to the keyword rules.
         text = f"{a.get('title', '')} {a.get('snippet', '')}"
 
         overlap = len(head_words & _words(text)) / max(len(head_words), 1)

@@ -2,11 +2,9 @@ import html
 
 import streamlit as st
 
-from ai_judge import judge_headline
 from database import get_history, init_db, save_check
-from factcheck import check_factcheck
-from scoring import _domain_matches, compute_score, filter_recent, load_sources
-from search import search_news
+from pipeline import check_headline
+from scoring import _domain_matches, load_sources
 
 init_db()
 SOURCES = load_sources()
@@ -114,18 +112,26 @@ SAMPLES = [
 esc = html.escape
 
 
+class _NotCached(Exception):
+    """Carries a result whose AI step failed, so it is shown but NOT cached."""
+    def __init__(self, out):
+        super().__init__("AI step failed")
+        self.out = out
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
+def _run_cached(headline: str) -> dict:
+    out = check_headline(headline)
+    if out["ai"]["error"]:
+        raise _NotCached(out)      # exceptions are never cached by Streamlit
+    return out
+
+
 def run_pipeline(headline: str) -> dict:
-    found = search_news(headline)
-    articles, old = filter_recent(found)
-    ai = judge_headline(headline, articles)
-    fact = check_factcheck(headline)
-    result = compute_score(headline, articles,
-                           ai_verdict=ai["verdict"],
-                           factcheck_rating=fact["rating"])
-    return {"ai": ai, "fact": fact, "result": result, "old_count": len(old)}
-
-
+    try:
+        return _run_cached(headline)
+    except _NotCached as e:
+        return e.out
 def logo(domain: str, name: str, size: int = 36) -> str:
     """Outlet logo (the website's icon). Falls back to the first letter."""
     if domain:
@@ -137,7 +143,7 @@ def logo(domain: str, name: str, size: int = 36) -> str:
 
 def brand_marquee() -> str:
     items = "".join(
-        f'<span class="brand">{logo(d, NAMES.get(d, d), 32)}{esc(NAMES.get(d, d))}</span>'
+        f'<span class="brand">{logo(d, NAMES.get(d) or d, 32)}{esc(NAMES.get(d) or d)}</span>'
         for d in SOURCES["trusted_outlets"]
     )
     return ('<p class="cap">Cross-checked against trusted outlets</p>'
@@ -158,7 +164,7 @@ def ring(score: float, color: str) -> str:
     )
 
 
-def is_trusted(article: dict) -> bool:
+def trusted(article: dict) -> bool:
     return _domain_matches(article.get("domain", ""), SOURCES["trusted_outlets"])
 
 
@@ -169,7 +175,7 @@ def outlet_chips(articles: list) -> str:
         if not key or key in seen:
             continue
         seen.add(key)
-        ok = is_trusted(a)
+        ok = trusted(a)
         cls = "chip ok" if ok else "chip"
         mark = "<b>✓</b>" if ok else ""
         chips.append(f'<span class="{cls}">{logo(a.get("domain", ""), a.get("source", ""), 24)}'
@@ -180,7 +186,7 @@ def outlet_chips(articles: list) -> str:
 def source_rows(articles: list) -> str:
     rows = []
     for a in articles:
-        tag = '<span class="tag">trusted</span>' if is_trusted(a) else ""
+        tag = '<span class="tag">trusted</span>' if trusted(a) else ""
         rows.append(
             f'<a class="src" href="{esc(a.get("url", ""))}" target="_blank" rel="noopener">'
             f'{logo(a.get("domain", ""), a.get("source", ""), 40)}'
@@ -205,7 +211,7 @@ def breakdown(components: dict) -> str:
 
 
 def render_result(headline: str, out: dict):
-    res, ai, fact = out["result"], out["ai"], out["fact"]
+    res, ai, fact = out["result"], out["ai"], out["factcheck"]
     name, color, line = VERDICTS.get(res["verdict"], VERDICTS["Unverified"])
     c = res["counts"]
     stats = [(c["supporting"], "supporting articles"),
@@ -242,6 +248,11 @@ def render_result(headline: str, out: dict):
             st.caption(f"{out['old_count']} older articles were ignored.")
 
     with why_tab:
+        if ai.get("error"):
+            st.warning("The AI step failed, so this score uses the other parts only. "
+                       f"Details: {ai['error']}")
+        if fact.get("error"):
+            st.caption(f"Fact-check lookup failed: {fact['error']}")
         st.write(ai.get("reasoning") or "No reasoning available.")
         if ai.get("red_flags"):
             st.markdown("**Red flags**\n" + "\n".join(f"- {f}" for f in ai["red_flags"]))

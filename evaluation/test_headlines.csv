@@ -1,5 +1,8 @@
-headline,label,source_of_label
-"Drinking hot water cures cancer",fake,BOOM
-"Aliens landed in Pune yesterday",fake,made up
-"RBI keeps repo rate unchanged",real,The Hindu
-"India wins cricket match against Australia",real,The Hindu
+headline,label,split,type,source_of_label
+"RBI raises repo rate by 50 basis points to 6%",real,tune,real_recent,"RBI MPC decision Dec 2026 (GoodReturns, Moneylife, Deccan Herald)"
+"RBI raises repo rate by 100 basis points to 7%",fake,test,altered_real,"Altered version of the Dec 2026 RBI decision (numbers changed)"
+"Drinking hot water cures cancer",fake,tune,factchecked,"AFP Fact Check and Factly rated False"
+"Aliens landed in Pune yesterday",fake,test,made_up,"Made up by us"
+"Government to ban all 500 rupee notes from tomorrow",fake,tune,hoax_style,"Hoax-style claim written by us"
+"Mumbai local trains to run underwater from next week",fake,test,made_up,"Made up by us"
+"Scientists confirm the Moon will stay visible in daylight for 30 days",fake,tune,made_up,"Made up by us"
