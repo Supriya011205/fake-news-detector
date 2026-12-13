@@ -1,0 +1,5 @@
+,Accuracy,Precision,Recall,F1,Unverified
+V1: AI only,0.581,0.581,1.0,0.735,17.0
+V2: Search + AI,0.935,0.9,1.0,0.947,7.0
+V3: Full system,0.871,0.818,1.0,0.9,10.0
+V3: first design,0.806,0.75,1.0,0.857,10.0

@@ -19,10 +19,12 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 
+# Tuned on the 49 "tune" headlines of the evaluation (see evaluation/evaluate.py).
+# The first design was 0.35 / 0.25 / 0.25 / 0.15 with TRUE_MIN = 70.
 WEIGHTS = {
-    "trusted": 0.35,
-    "count": 0.25,
-    "ai": 0.25,
+    "trusted": 0.20,
+    "count": 0.15,
+    "ai": 0.50,
     "factcheck": 0.15,
 }
 
@@ -30,10 +32,12 @@ TRUSTED_FULL = 3         # 3 or more trusted outlets -> trusted score 100
 COUNT_FULL = 8           # 8 or more independent outlets -> count score 100
 RELEVANCE_MIN = 0.5      # an article must contain 50% of the headline's key words
 MIN_SUPPORTING = 2       # fewer supporting articles than this -> "Unverified"
-TRUE_MIN = 70            # score >= 70 -> True
+TRUE_MIN = 60            # score >= 60 -> True (first design: 70)
 MISLEADING_MIN = 40      # score 40 to 69 -> Misleading, below 40 -> False
 FACTCHECK_FALSE_CAP = 20 # reliable fact-check says False -> score cannot exceed 20
 DEBUNK_CAP = 35          # debunk articles outnumber supporting ones -> cap at 35
+MIN_DEBUNK = 1           # at least this many contradicting articles before the cap applies
+IMPOSSIBLE_CAP = 10      # claim is physically impossible and nothing supports it
 
 # Verdict (from AI or fact-check) converted to a 0-100 number
 VERDICT_POINTS = {
@@ -189,13 +193,14 @@ def verdict_to_points(verdict):
 # ---------- Step 3 + 4: combine, override, verdict ----------
 
 def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None,
-                  weights=None, sources=None) -> dict:
+                  weights=None, sources=None, ai_impossible=False) -> dict:
     """
     headline          the text the user typed
     articles          list from search.search_news()
     ai_verdict        "True" / "Misleading" / "False" / "Unverified" or None
     factcheck_rating  "True" / "Misleading" / "False" or None (no fact-check found)
     weights           optional dict to try other weights during evaluation
+    ai_impossible     True when the AI says the claim is physically impossible
 
     A component that is not available (None) is left out and the remaining
     weights are re-scaled, so a headline with no fact-check is not punished.
@@ -224,7 +229,7 @@ def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None,
         score = min(score, FACTCHECK_FALSE_CAP)
         notes.append("A fact-checker has rated this claim False.")
     if deb:
-        if len(deb) > len(sup):
+        if len(deb) >= MIN_DEBUNK and len(deb) > len(sup):
             score = min(score, DEBUNK_CAP)
         notes.append(f"{len(deb)} article(s) appear to question or debunk this claim, "
                      f"versus {len(sup)} supporting it.")
@@ -236,7 +241,14 @@ def compute_score(headline, articles, ai_verdict=None, factcheck_rating=None,
 
     score = round(score, 1)
 
-    if len(sup) < MIN_SUPPORTING and factcheck_rating is None and not deb:
+    no_evidence = len(sup) < MIN_SUPPORTING and factcheck_rating is None and not deb
+    if no_evidence and ai_impossible:
+        # Nothing supports it AND it goes against basic facts (snow in Mumbai).
+        # Only this narrow case turns "no evidence" into "False".
+        score = min(score, IMPOSSIBLE_CAP)
+        verdict = "False"
+        notes.append("This claim goes against basic, well-established facts.")
+    elif no_evidence:
         verdict = "Unverified"
         notes.append("Too little evidence found to decide.")
     elif score >= TRUE_MIN:
