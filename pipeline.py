@@ -41,12 +41,12 @@ def gather(headline: str, use_factcheck: bool = True) -> dict:
     Returns: articles (recent, ready for scoring), old_count, notes,
              factcheck, articles_found, timings
     """
-    timings, notes = {}, []
+    timings, notes, search_errors = {}, [], []
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         fc_job = (pool.submit(_timed, timings, "factcheck", check_factcheck, headline)
                   if use_factcheck else None)
-        found = _timed(timings, "search", search_news, headline)
+        found = _timed(timings, "search", search_news, headline, 8, search_errors)
         fc = fc_job.result() if fc_job else dict(_EMPTY_FACTCHECK)
 
     # Keep recent articles; if everything is old, use the old ones and say so
@@ -57,9 +57,12 @@ def gather(headline: str, use_factcheck: bool = True) -> dict:
     elif old:
         notes.append(f"{len(old)} article(s) older than {RECENT_DAYS} days were ignored.")
 
+    if search_errors:
+        notes.append("A news source could not be reached, so some evidence may be missing.")
+
     return {"articles": recent, "old_count": len(old) if recent is not old else 0,
             "notes": notes, "factcheck": fc, "articles_found": len(found),
-            "timings": timings}
+            "timings": timings, "search_errors": search_errors}
 
 
 def _overlap(headline_words: set, article: dict) -> float:
@@ -126,7 +129,8 @@ def check_headline(headline: str, use_ai: bool = True, use_factcheck: bool = Tru
 
     result = compute_score(headline, articles, ai_verdict=ai["verdict"],
                            factcheck_rating=g["factcheck"]["rating"],
-                           weights=weights, sources=sources)
+                           weights=weights, sources=sources,
+                           ai_impossible=ai.get("impossible", False))
     result["notes"] = g["notes"] + result["notes"]
     timings["total"] = round(time.perf_counter() - start, 1)
 
@@ -148,6 +152,7 @@ if __name__ == "__main__":
     print(f"PARTS    : {r['components']}")
     print(f"COUNTS   : {r['counts']}")
     print(f"AI       : {out['ai']['verdict']} - {out['ai']['reasoning']}")
+    print(f"IMPOSSIBLE: {out['ai'].get('impossible')}")
     print(f"FACTCHECK: {out['factcheck']['rating']} ({len(out['factcheck']['reviews'])} reviews)")
     for n in r["notes"]:
         print("NOTE     :", n)

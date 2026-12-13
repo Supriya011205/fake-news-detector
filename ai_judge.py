@@ -60,8 +60,16 @@ Answer with JSON only, in this exact shape:
 {"verdict": "True|False|Misleading|Unverified",
  "reasoning": "2-3 simple sentences that refer to the sources by name",
  "red_flags": ["short phrase", "..."],
+ "impossible": true or false,
  "articles": [{"id": 1, "stance": "supports|contradicts|unrelated"}, ...]}
 Give one entry in "articles" for every numbered article.
+"impossible" is the ONE place where you may use your own knowledge. Decide it separately
+from your verdict: even when the verdict is "Unverified" because no articles were found,
+set it to true if the claim itself is impossible. Set it to true only
+when the headline claims something physically impossible or flatly against basic, settled
+facts (for example snow in a tropical coastal city, aliens landing, the Moon being made of
+cheese). Set it to false for anything that could plausibly happen, including breaking news,
+political or financial events, and anything you are unsure about. When in doubt, false.
 red_flags are warning signs found in the headline or the evidence (for example:
 "sensational wording", "no trusted outlet reports this", "numbers differ between sources").
 Use an empty list if there are none."""
@@ -113,6 +121,7 @@ def parse_response(text: str) -> dict:
         "reasoning": str(data.get("reasoning", "")).strip(),
         "red_flags": [str(f).strip() for f in flags if str(f).strip()][:6],
         "stances": stances,
+        "impossible": data.get("impossible") is True,
         "error": None,
     }
 
@@ -183,6 +192,7 @@ def _ask(prompt: str, system: Optional[str] = None) -> dict:
         hint = (f" (model '{MODEL}' is not available - set GEMINI_MODEL in .env "
                 "to a current model name from aistudio.google.com)")
     return {"verdict": None, "reasoning": "", "red_flags": [], "stances": {},
+            "impossible": False,
             "error": f"AI judge unavailable: {last_error}{hint}"}
 
 

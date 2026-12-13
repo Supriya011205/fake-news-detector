@@ -102,11 +102,13 @@ NAMES = {
     "aljazeera.com": "Al Jazeera", "theguardian.com": "The Guardian",
 }
 
-# Replace these with fresh headlines before your demo
+# Mix of cases for the demo. News ages: before the demo, replace the first two
+# with a real headline from the last few days and a changed version of it.
 SAMPLES = [
+    "RBI raises repo rate by 50 basis points to 6%",
+    "ISRO to launch PSLV tomorrow after two successive failures",
     "Drinking hot water cures cancer",
-    "RBI keeps repo rate unchanged",
-    "Aliens landed in Pune yesterday",
+    "Snow fall in Mumbai",
 ]
 
 esc = html.escape
@@ -150,17 +152,21 @@ def brand_marquee() -> str:
             f'<div class="marquee"><div class="track">{items}{items}</div></div>')
 
 
-def ring(score: float, color: str) -> str:
+def ring(score: float, color: str, unverified: bool = False) -> str:
     c = 339.3
-    off = c * (1 - max(0, min(score, 100)) / 100)
+    # Unverified has no meaningful score: show an empty ring with "?"
+    off = c if unverified else c * (1 - max(0, min(score, 100)) / 100)
+    label = "Not enough evidence to give a score" if unverified else f"Credibility score {score:.0f} out of 100"
+    big = "?" if unverified else f"{score:.0f}"
+    small = "no score" if unverified else "out of 100"
     return (
-        f'<svg class="ring" viewBox="0 0 140 140" role="img" aria-label="Credibility score {score:.0f} out of 100">'
+        f'<svg class="ring" viewBox="0 0 140 140" role="img" aria-label="{label}">'
         f'<circle cx="70" cy="70" r="54" fill="none" stroke="#1B2A44" stroke-width="12"/>'
         f'<circle class="arc" cx="70" cy="70" r="54" fill="none" stroke="{color}" stroke-width="12" '
         f'stroke-linecap="round" stroke-dasharray="{c}" stroke-dashoffset="{off:.1f}" '
         f'transform="rotate(-90 70 70)" style="--from:{c};--to:{off:.1f}"/>'
-        f'<text x="70" y="76" text-anchor="middle" class="ring-num">{score:.0f}</text>'
-        f'<text x="70" y="96" text-anchor="middle" class="ring-sub">out of 100</text></svg>'
+        f'<text x="70" y="76" text-anchor="middle" class="ring-num">{big}</text>'
+        f'<text x="70" y="96" text-anchor="middle" class="ring-sub">{small}</text></svg>'
     )
 
 
@@ -220,13 +226,17 @@ def render_result(headline: str, out: dict):
              (c["debunking"], "questioning the claim")]
     stat_html = "".join(f'<div class="stat"><b>{n}</b><span>{lab}</span></div>' for n, lab in stats)
 
-    chips = outlet_chips(res["supporting"] + res["debunking"])
-    chips_block = f'<p class="group">Reported by</p><div class="chips">{chips}</div>' if chips else ""
+    chips_block = ""
+    for title, arts in (("Reported by", res["supporting"]),
+                        ("Questioned by", res["debunking"])):
+        chips = outlet_chips(arts)
+        if chips:
+            chips_block += f'<p class="group">{title}</p><div class="chips">{chips}</div>'
     notes = "".join(f"<li>{esc(n)}</li>" for n in res["notes"])
     notes_block = f'<ul class="notes">{notes}</ul>' if notes else ""
 
     st.markdown(
-        f'<section class="result"><div class="result-top">{ring(res["score"], color)}'
+        f'<section class="result"><div class="result-top">{ring(res["score"], color, res["verdict"] == "Unverified")}'
         f'<div class="result-text"><p class="checked">{esc(headline)}</p>'
         f'<h2 style="color:{color}">{name}</h2><p class="line">{line}</p></div></div>'
         f'<div class="stats">{stat_html}</div>{chips_block}{notes_block}</section>',
@@ -262,6 +272,8 @@ def render_result(headline: str, out: dict):
 
     with calc_tab:
         st.markdown(breakdown(res["components"]), unsafe_allow_html=True)
+        st.caption(f"{c['supporting']} article(s) supported this claim and "
+                   f"{c['debunking']} questioned it. The first two bars only count supporting articles.")
         st.caption("Each part is weighted. A part that is not available is left out, "
                    "and the other weights are scaled to fit.")
 
