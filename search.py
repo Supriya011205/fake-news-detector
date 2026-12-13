@@ -8,6 +8,7 @@ ONE list of articles. Each article is a dict with:
 
 import html
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlparse
 
@@ -16,6 +17,7 @@ import requests
 from ddgs import DDGS
 
 TIMEOUT = 8        # seconds to wait for each search engine
+RETRY_WAITS = (1.5, 4)   # Google News sometimes answers 429 (too many requests): wait, try again
 
 
 def _clean(text: str) -> str:
@@ -35,7 +37,7 @@ def _title_key(title: str) -> str:
     return re.sub(r"[^a-z0-9]", "", title.lower())[:60]
 
 
-def _search_duckduckgo(headline: str, max_results: int) -> list:
+def _search_duckduckgo(headline: str, max_results: int, errors: list | None = None) -> list:
     try:
         try:
             engine = DDGS(timeout=TIMEOUT)
@@ -54,17 +56,40 @@ def _search_duckduckgo(headline: str, max_results: int) -> list:
             })
         return results
     except Exception as e:
+        # "No results found" is a normal answer for a made-up headline, not a failure
+        if "no results found" in str(e).lower():
+            return []
         print("DuckDuckGo search failed:", e)
+        if errors is not None:
+            errors.append(f"DuckDuckGo: {e}")
         return []
 
 
-def _search_google(headline: str, max_results: int) -> list:
+def _download(url: str):
+    """GET with a timeout; wait and retry a couple of times on 429 / server errors."""
+    last = "unknown error"
+    for wait in (0,) + RETRY_WAITS:
+        if wait:
+            time.sleep(wait)
+        try:
+            resp = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": "Mozilla/5.0"})
+        except (requests.Timeout, requests.ConnectionError) as e:
+            last = str(e)
+            continue
+        if resp.status_code in (429, 500, 502, 503, 504):
+            last = f"HTTP {resp.status_code}"
+            continue
+        resp.raise_for_status()
+        return resp
+    raise RuntimeError(last)
+
+
+def _search_google(headline: str, max_results: int, errors: list | None = None) -> list:
     try:
         rss = ("https://news.google.com/rss/search?q="
                f"{quote(headline)}&hl=en-IN&gl=IN&ceid=IN:en")
         # download with a timeout first (feedparser alone can hang)
-        resp = requests.get(rss, timeout=TIMEOUT, headers={"User-Agent": "Mozilla/5.0"})
-        resp.raise_for_status()
+        resp = _download(rss)
         feed = feedparser.parse(resp.content)
 
         results = []
@@ -87,14 +112,20 @@ def _search_google(headline: str, max_results: int) -> list:
         return results
     except Exception as e:
         print("Google News RSS failed:", e)
+        if errors is not None:
+            errors.append(f"Google News: {e}")
         return []
 
 
-def search_news(headline: str, max_results: int = 8) -> list[dict]:
-    """Search both engines at the same time and return a list of unique articles."""
+def search_news(headline: str, max_results: int = 8, errors: list | None = None) -> list[dict]:
+    """
+    Search both engines at the same time and return a list of unique articles.
+    If you pass a list as `errors`, a message is added for every engine that FAILED
+    (an empty answer is not a failure).
+    """
     with ThreadPoolExecutor(max_workers=2) as pool:
-        ddg = pool.submit(_search_duckduckgo, headline, max_results)
-        google = pool.submit(_search_google, headline, max_results)
+        ddg = pool.submit(_search_duckduckgo, headline, max_results, errors)
+        google = pool.submit(_search_google, headline, max_results, errors)
         articles = ddg.result() + google.result()
 
     # Remove duplicates: same link, or same title from the same outlet
