@@ -9,6 +9,8 @@ from scoring import filter_recent, parse_date
 # ---- rating words ----
 for text, expected in [("False", "False"), ("Not true", "False"), ("Fake", "False"),
                        ("Untrue", "False"), ("Inaccurate", "False"),
+                       ("Drinking warm water does not cure cancer", "False"),
+                       ("No scientific basis for the claim", "False"),
                        ("Misleading", "Misleading"), ("Partly true", "Misleading"),
                        ("Missing context", "Misleading"), ("True", "True"),
                        ("Correct", "True"), ("Interesting", None)]:
@@ -48,6 +50,7 @@ import importlib
 import os
 importlib.reload(factcheck)          # puts the real fetch() back
 os.environ.pop("FACTCHECK_API_KEY", None)
+os.environ.pop("GOOGLE_FACTCHECK_KEY", None)
 assert "FACTCHECK_API_KEY is missing" in factcheck.check_factcheck(H)["error"]
 
 # ---- dates ----
@@ -71,7 +74,7 @@ fake_articles = [
     for d, x in [("thehindu.com", ""), ("ndtv.com", " says governor"), ("reuters.com", " in surprise move")]
 ] + [{"title": "RBI hikes repo rate by 50 basis points", "source": "oldsite.com",
       "domain": "oldsite.com", "date": stale, "snippet": "", "url": "https://oldsite.com/1"}]
-pipeline.search_news = lambda h: fake_articles
+pipeline.search_news = lambda h, *a, **k: fake_articles
 pipeline.check_factcheck = lambda h: {"rating": None, "reviews": [], "error": None}
 seen = {}
 def fake_judge(h, ev):
@@ -83,9 +86,64 @@ out = pipeline.check_headline(H2)
 assert out["articles_found"] == 4 and out["articles_recent"] == 3
 assert seen["n"] == 3                                   # stale article not shown to AI
 assert out["result"]["verdict"] == "True"
+assert {"search", "factcheck", "ai_judge", "total"} <= set(out["timings"])
 
 # V2-style run: AI off, fact-check off still works
 out = pipeline.check_headline(H2, use_ai=False, use_factcheck=False)
 assert out["result"]["components"]["ai"] is None
 
 print("All pipeline tests passed")
+
+
+# ---------- stance labelling: the two cases that failed in real use ----------
+from datetime import datetime, timedelta, timezone
+import pipeline as P
+
+def mk(title, domain, days_old=2):
+    d = (datetime.now(timezone.utc) - timedelta(days=days_old)).isoformat()
+    return {"title": title, "source": domain, "domain": domain, "date": d, "snippet": "",
+            "url": f"https://{domain}/{abs(hash(title)) % 9999}"}
+
+P.check_factcheck = lambda h: {"rating": None, "reviews": [], "error": None}
+
+# (a) Altered numbers: real coverage says 50 bps / 6%, headline says 100 bps / 7%
+altered = "RBI raises repo rate by 100 basis points to 7%"
+news = [mk("RBI hikes repo rate by 50 bps to 6%", "thehindu.com"),
+        mk("Repo rate hike: RBI MPC lifts key rate to 6%", "ndtv.com"),
+        mk("RBI Governor announces 50 bps rate hike", "livemint.com"),
+        mk("Cricket: India win the first test", "espn.com")]
+P.search_news = lambda h, *a, **k: news
+def judge_altered(h, evidence):
+    # what Gemini would say: the three RBI stories contradict, the cricket one is unrelated
+    stances = {i: ("unrelated" if "Cricket" in a["title"] else "contradicts")
+               for i, a in enumerate(evidence, 1)}
+    return {"verdict": "False", "reasoning": "numbers differ", "red_flags": [],
+            "stances": stances, "error": None}
+P.judge = judge_altered
+out = P.check_headline(altered)
+assert out["result"]["counts"]["debunking"] == 3, out["result"]["counts"]
+assert out["result"]["verdict"] == "False" and out["result"]["score"] <= 35, out["result"]
+
+# (b) True headline worded differently from the news (keyword rule alone would drop them)
+paraphrase = "RBI raises repo rate by 50 basis points to 6%"
+P.judge = lambda h, ev_: {"verdict": "True", "reasoning": "", "red_flags": [], "error": None,
+                          "stances": {i: "supports" for i in range(1, len(ev_) + 1)}}
+out = P.check_headline(paraphrase)
+c = out["result"]["counts"]
+assert c["supporting"] >= 3 and c["trusted_outlets"] >= 3, c
+assert out["result"]["verdict"] == "True", out["result"]
+
+# (c) Only a 2016 article exists for a "from tomorrow" claim -> Gemini says unrelated -> Unverified
+old = [mk("Govt bans Rs 500 and 1000 notes in demonetisation move", "thehindu.com", days_old=3600)]
+P.search_news = lambda h, *a, **k: old
+P.judge = lambda h, ev_: {"verdict": "Unverified", "reasoning": "", "red_flags": [], "error": None,
+                          "stances": {i: "unrelated" for i in range(1, len(ev_) + 1)}}
+out = P.check_headline("Government to ban all 500 rupee notes from tomorrow")
+assert out["result"]["counts"]["supporting"] == 0 and out["result"]["verdict"] == "Unverified"
+
+# (d) AI down: the keyword rules still run and nothing crashes
+P.search_news = lambda h, *a, **k: news
+P.judge = lambda h, ev_: {"verdict": None, "reasoning": "", "red_flags": [], "stances": {}, "error": "503"}
+out = P.check_headline(altered)
+assert out["ai"]["error"] == "503" and out["result"]["verdict"] in ("Unverified", "Misleading", "False")
+print("Stance pipeline tests passed")
